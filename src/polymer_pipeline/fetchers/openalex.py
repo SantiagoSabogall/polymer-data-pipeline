@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from polymer_pipeline.cache import get_cached, set_cache
+from polymer_pipeline.cache import get_cached, make_cache_key, set_cache
 from polymer_pipeline.fetchers.openalex_base import paginated_fetch
 from polymer_pipeline.query_builder import build_openalex_query
 from polymer_pipeline.settings import get_openalex_api_key, get_openalex_email
@@ -22,7 +22,10 @@ async def fetch_openalex(
     preserve_quotes: bool = False,
 ) -> list[dict]:
     """Fetch from OpenAlex. mailto for polite pool, api_key for higher quota."""
-    cache_key = f"OpenAlex:{query}"
+    cache_key = make_cache_key(
+        "OpenAlex", query, max_results=max_results,
+        title_abs_only=title_abs_only, preserve_quotes=preserve_quotes,
+    )
     cached = get_cached(cache_key)
     if cached is not None:
         logger.info("[OpenAlex] Usando cache para: %s...", query[:60])

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from polymer_pipeline.cache import get_cached, set_cache
+from polymer_pipeline.cache import get_cached, make_cache_key, set_cache
 from polymer_pipeline.http import PageFetcher, make_session
 from polymer_pipeline.query_builder import build_crossref_query
 from polymer_pipeline.rate_limiter import get_rate_limiter
@@ -27,7 +27,9 @@ def _strip_jats_tags(text: str) -> str:
 async def fetch_crossref(
     query: str, title_abs_only: bool = False, preserve_quotes: bool = False,
 ) -> list[dict]:
-    cache_key = f"Crossref:{query}"
+    cache_key = make_cache_key(
+        "Crossref", query, title_abs_only=title_abs_only, preserve_quotes=preserve_quotes,
+    )
     cached = get_cached(cache_key)
     if cached is not None:
         logger.info("[Crossref] Usando cache para: %s...", query[:60])
@@ -115,5 +117,8 @@ async def fetch_crossref(
             session.headers.update(headers)
             normalized = await fetcher.run(session)
 
-    set_cache(cache_key, normalized)
+    if fetcher.complete:
+        set_cache(cache_key, normalized)
+    else:
+        logger.info("[Crossref] Resultado parcial, no se cachea: %s...", query[:60])
     return normalized

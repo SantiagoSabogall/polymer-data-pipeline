@@ -16,6 +16,15 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 CACHE_DIR = PROJECT_ROOT / ".cache"
 
 
+def make_cache_key(source: str, query: str, **params: object) -> str:
+    """Clave de caché que incluye todos los parámetros que cambian el resultado.
+
+    Dos llamadas con la misma fuente y query pero distinto ``max_results``,
+    ``title_abs_only`` o ``preserve_quotes`` deben usar entradas distintas.
+    """
+    return f"{source}:{query}|{json.dumps(params, sort_keys=True, default=str)}"
+
+
 def _key_to_path(key: str) -> Path:
     hashed = hashlib.sha256(key.encode()).hexdigest()[:16]
     return CACHE_DIR / f"{hashed}.json"

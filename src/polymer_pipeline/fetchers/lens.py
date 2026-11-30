@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from polymer_pipeline.cache import get_cached, set_cache
+from polymer_pipeline.cache import get_cached, make_cache_key, set_cache
 from polymer_pipeline.http import make_session, request_with_retry
 from polymer_pipeline.query_builder import build_lens_query
 from polymer_pipeline.rate_limiter import get_rate_limiter
@@ -21,7 +21,9 @@ async def fetch_lens(
     query: str, max_results: int = 100, preserve_quotes: bool = False,
 ) -> list[dict]:
     """Obtiene artículos de Lens.org con vinculación papers-patentes."""
-    cache_key = f"Lens:{query}"
+    cache_key = make_cache_key(
+        "Lens", query, max_results=max_results, preserve_quotes=preserve_quotes,
+    )
     cached = get_cached(cache_key)
     if cached is not None:
         logger.info("[Lens] Usando cache para: %s...", query[:60])
@@ -55,6 +57,7 @@ async def fetch_lens(
     }
 
     normalized: list[dict] = []
+    complete = True
 
     limiter = get_rate_limiter("Lens")
 
@@ -72,12 +75,14 @@ async def fetch_lens(
 
                     if resp is None:
                         logger.warning("[Lens] Sin respuesta. Abortando.")
+                        complete = False
                         break
 
                     if resp.status == 429:
                         retries += 1
                         if retries > max_retries:
                             logger.warning("[Lens] Reintentos agotados. Abortando.")
+                            complete = False
                             break
                         try:
                             retry_header = resp.headers.get(
@@ -97,6 +102,7 @@ async def fetch_lens(
 
                     if resp.status != 200:
                         logger.error("[Lens] Error %d: %r", resp.status, (await resp.text())[:200])
+                        complete = False
                         break
 
                     data = await resp.json()
@@ -183,10 +189,13 @@ async def fetch_lens(
 
                 except Exception as e:
                     logger.error("[Lens] Excepción: %s: %s", type(e).__name__, e)
+                    complete = False
                     break
 
     logger.info("[Lens] %d resultados para: %s...", len(normalized), query[:60])
 
-    if normalized:
+    if complete:
         set_cache(cache_key, normalized)
+    else:
+        logger.info("[Lens] Resultado parcial, no se cachea: %s...", query[:60])
     return normalized

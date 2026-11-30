@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from polymer_pipeline.cache import get_cached, set_cache
+from polymer_pipeline.cache import get_cached, make_cache_key, set_cache
 from polymer_pipeline.http import PageFetcher, make_session
 from polymer_pipeline.query_builder import build_springer_query
 from polymer_pipeline.rate_limiter import get_rate_limiter
@@ -19,7 +19,7 @@ URL = "https://api.springernature.com/meta/v2/json"
 
 
 async def fetch_springer(query: str, preserve_quotes: bool = False) -> list[dict]:
-    cache_key = f"Springer:{query}"
+    cache_key = make_cache_key("Springer", query, preserve_quotes=preserve_quotes)
     cached = get_cached(cache_key)
     if cached is not None:
         logger.info("[Springer] Usando cache para: %s...", query[:60])
@@ -95,5 +95,8 @@ async def fetch_springer(query: str, preserve_quotes: bool = False) -> list[dict
         async with await make_session() as session:
             normalized = await fetcher.run(session)
 
-    set_cache(cache_key, normalized)
+    if fetcher.complete:
+        set_cache(cache_key, normalized)
+    else:
+        logger.info("[Springer] Resultado parcial, no se cachea: %s...", query[:60])
     return normalized

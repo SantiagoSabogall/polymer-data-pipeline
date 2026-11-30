@@ -152,15 +152,22 @@ class PageFetcher:
         self.extract_total = extract_total
         self.name = name
         self.initial_start = initial_start
+        #: False si algún lote falló o se omitió en la última ejecución de ``run``.
+        self.complete = True
 
     async def run(
         self,
         session: aiohttp.ClientSession,
         start: int | None = None,
     ) -> list:
-        """Ejecuta la paginación de forma asíncrona."""
+        """Ejecuta la paginación de forma asíncrona.
+
+        Tras la ejecución, ``self.complete`` indica si todos los lotes se
+        obtuvieron sin errores; los resultados parciales no deben cachearse.
+        """
         normalized: list = []
         cur = self.initial_start if start is None else start
+        self.complete = True
 
         while cur < self.total_limit:
             params = self.build_params(cur)
@@ -169,11 +176,13 @@ class PageFetcher:
                 resp = await request_with_retry(session, "GET", self.url, params=params)
             except Exception as e:
                 logger.error("[%s] Falló la petición en start=%d: %s", self.name, cur, e)
+                self.complete = False
                 cur += self.batch_size
                 continue
 
             if resp is None:
                 logger.warning("[%s] Sin respuesta en start=%d. Saltando lote.", self.name, cur)
+                self.complete = False
                 cur += self.batch_size
                 continue
 
@@ -182,6 +191,7 @@ class PageFetcher:
                     "[%s] Error %d en start=%d. Se omite el lote.",
                     self.name, resp.status, cur,
                 )
+                self.complete = False
                 cur += self.batch_size
                 continue
 
@@ -189,6 +199,7 @@ class PageFetcher:
                 data = await resp.json()
             except (aiohttp.ContentTypeError, ValueError):
                 logger.warning("[%s] Respuesta no JSON en start=%d.", self.name, cur)
+                self.complete = False
                 cur += self.batch_size
                 continue
 

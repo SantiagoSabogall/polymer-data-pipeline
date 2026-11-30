@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from polymer_pipeline.cache import get_cached, set_cache
+from polymer_pipeline.cache import get_cached, make_cache_key, set_cache
 from polymer_pipeline.http import PageFetcher, make_session
 from polymer_pipeline.query_builder import build_elsevier_query
 from polymer_pipeline.rate_limiter import get_rate_limiter
@@ -19,7 +19,7 @@ URL = "https://api.elsevier.com/content/search/scopus"
 
 
 async def fetch_elsevier(query: str, preserve_quotes: bool = False) -> list[dict]:
-    cache_key = f"Elsevier:{query}"
+    cache_key = make_cache_key("Elsevier", query, preserve_quotes=preserve_quotes)
     cached = get_cached(cache_key)
     if cached is not None:
         logger.info("[Elsevier] Usando cache para: %s...", query[:60])
@@ -95,9 +95,8 @@ async def fetch_elsevier(query: str, preserve_quotes: bool = False) -> list[dict
             session.headers.update(headers)
             normalized = await fetcher.run(session)
 
-            # Leer headers de rate limit de Elsevier
-            if hasattr(session, '_response_headers'):
-                pass  # Los headers se leen por petición en PageFetcher
-
-    set_cache(cache_key, normalized)
+    if fetcher.complete:
+        set_cache(cache_key, normalized)
+    else:
+        logger.info("[Elsevier] Resultado parcial, no se cachea: %s...", query[:60])
     return normalized

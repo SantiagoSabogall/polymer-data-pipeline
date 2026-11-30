@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import xml.etree.ElementTree as ET
 
-from polymer_pipeline.cache import get_cached, set_cache
+from polymer_pipeline.cache import get_cached, make_cache_key, set_cache
 from polymer_pipeline.http import make_session, request_with_retry
 from polymer_pipeline.query_builder import build_pubmed_query
 from polymer_pipeline.rate_limiter import get_rate_limiter
@@ -15,7 +15,9 @@ logger = logging.getLogger(__name__)
 async def fetch_pubmed(
     query: str, max_results: int = 100, preserve_quotes: bool = False,
 ) -> list[dict]:
-    cache_key = f"PubMed:{query}"
+    cache_key = make_cache_key(
+        "PubMed", query, max_results=max_results, preserve_quotes=preserve_quotes,
+    )
     cached = get_cached(cache_key)
     if cached is not None:
         logger.info("[PubMed] Usando cache para: %s...", query[:60])
