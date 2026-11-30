@@ -13,17 +13,20 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html
+import ipaddress
 import json
 import logging
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import aiohttp
 
+from polymer_pipeline.http import MAX_RETRY_AFTER, _parse_retry_after
 from polymer_pipeline.r2_storage import R2Storage
 
 logger = logging.getLogger(__name__)
@@ -35,6 +38,9 @@ PDF_MAGIC = b"%PDF"
 MAX_FILENAME_LENGTH = 120
 CHUNK_SIZE = 8192
 MAX_FILE_SIZE = 50 * 1024 * 1024
+MAX_REDIRECTS = 5
+_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+_ALLOWED_SCHEMES = {"http", "https"}
 
 DEFAULT_RATE_LIMIT = 0.5
 RATE_LIMITS: dict[str, float] = {
@@ -57,6 +63,45 @@ class DownloadResult:
     error: str = ""
     file_size: int = 0
     sha256: str = ""
+
+
+@dataclass
+class _Fetched:
+    """Resultado de un GET (tras seguir redirecciones validadas)."""
+    url: str
+    status: int = 0
+    headers: dict = field(default_factory=dict)
+    body: bytes = b""
+    error: str = ""
+
+
+async def _is_public_host(host: str | None) -> bool:
+    """True si ``host`` solo resuelve a direcciones IP públicas (globales).
+
+    Evita SSRF hacia localhost, redes privadas o metadatos de la nube
+    (169.254.169.254) cuando la app corre en un servidor.
+    """
+    if not host:
+        return False
+    try:
+        addresses = [ipaddress.ip_address(host.strip("[]"))]
+    except ValueError:
+        try:
+            infos = await asyncio.get_running_loop().getaddrinfo(host, None)
+        except OSError:
+            return False
+        addresses = [ipaddress.ip_address(info[4][0].split("%")[0]) for info in infos]
+    return bool(addresses) and all(addr.is_global for addr in addresses)
+
+
+async def _validate_url(url: str) -> str:
+    """Devuelve un mensaje de error si ``url`` no se puede descargar, o ``""``."""
+    parsed = urlparse(url)
+    if parsed.scheme.lower() not in _ALLOWED_SCHEMES:
+        return f"URL scheme not allowed: {parsed.scheme or '(none)'}"
+    if not await _is_public_host(parsed.hostname):
+        return f"Host not allowed (private or unresolvable): {parsed.hostname}"
+    return ""
 
 
 class DownloadRateLimiter:
@@ -106,21 +151,22 @@ class ArticleDownloader:
     ):
         self.download_dir = Path(download_dir)
         self.download_dir.mkdir(parents=True, exist_ok=True)
+        self.manifest_path = self.download_dir / MANIFEST_PATH.name
         self.rate_limiter = rate_limiter or DownloadRateLimiter()
         self.max_concurrent = max_concurrent
         self.r2_storage = r2_storage
         self._manifest = self._load_manifest()
 
     def _load_manifest(self) -> dict:
-        if MANIFEST_PATH.exists():
+        if self.manifest_path.exists():
             try:
-                return json.loads(MANIFEST_PATH.read_text("utf-8"))
+                return json.loads(self.manifest_path.read_text("utf-8"))
             except (json.JSONDecodeError, OSError):
                 return {}
         return {}
 
     def _save_manifest(self) -> None:
-        MANIFEST_PATH.write_text(
+        self.manifest_path.write_text(
             json.dumps(self._manifest, indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
@@ -190,97 +236,96 @@ class ArticleDownloader:
             return result
 
         last_error = ""
+        timeout = aiohttp.ClientTimeout(total=60, connect=10)
         for attempt in range(max_retries + 1):
             try:
-                await self.rate_limiter.wait_if_needed(url)
-                timeout = aiohttp.ClientTimeout(total=60, connect=10)
-                async with session.get(
-                    url, timeout=timeout, allow_redirects=True,
-                ) as resp:
+                fetched = await self._fetch(session, url, timeout)
 
-                    if resp.status == 429:
-                        retry_after = int(resp.headers.get("Retry-After", 5))
-                        last_error = "429 Too Many Requests"
-                        if attempt < max_retries:
-                            await asyncio.sleep(retry_after)
-                            continue
-                        break
+                # Errores de política (esquema/host no permitido, tamaño
+                # excedido, demasiadas redirecciones): no se reintentan.
+                if fetched.error:
+                    last_error = fetched.error
+                    break
 
-                    if resp.status in (403, 404):
-                        last_error = f"HTTP {resp.status}"
-                        break
+                status = fetched.status
+                if status == 429:
+                    last_error = "429 Too Many Requests"
+                    wait = _parse_retry_after(fetched.headers.get("Retry-After"))
+                    wait = 5.0 if wait is None else wait
+                    if attempt < max_retries and wait <= MAX_RETRY_AFTER:
+                        await asyncio.sleep(wait)
+                        continue
+                    break
 
-                    if resp.status >= 500:
-                        last_error = f"HTTP {resp.status}"
-                        if attempt < max_retries:
-                            await asyncio.sleep(2 ** (attempt + 1))
-                            continue
-                        break
+                if status in (403, 404):
+                    last_error = f"HTTP {status}"
+                    break
 
-                    if resp.status != 200:
-                        last_error = f"HTTP {resp.status}"
-                        break
+                if status >= 500:
+                    last_error = f"HTTP {status}"
+                    if attempt < max_retries:
+                        await asyncio.sleep(2 ** (attempt + 1))
+                        continue
+                    break
 
-                    buffer = b""
-                    total_size = 0
-                    async for chunk in resp.content.iter_chunked(CHUNK_SIZE):
-                        buffer += chunk
-                        total_size += len(chunk)
-                        if total_size > MAX_FILE_SIZE:
-                            last_error = f"File exceeds {MAX_FILE_SIZE} bytes"
-                            break
+                if status != 200:
+                    last_error = f"HTTP {status}"
+                    break
 
-                    if total_size == 0:
-                        last_error = "Empty response body"
-                        break
+                buffer = fetched.body
+                total_size = len(buffer)
+                if total_size == 0:
+                    last_error = "Empty response body"
+                    break
 
-                    if not is_valid_pdf(buffer):
-                        if _depth < 3 and b"<html" in buffer[:2048].lower():
-                            extracted = self._extract_pdf_link_from_html(buffer)
-                            if extracted and extracted != url:
-                                return await self.download_pdf(
-                                    session, extracted, doi, title,
-                                    max_retries=max_retries - attempt,
-                                    _depth=_depth + 1,
-                                )
-                        last_error = "Not a valid PDF"
-                        break
+                if not is_valid_pdf(buffer):
+                    if _depth < 3 and b"<html" in buffer[:2048].lower():
+                        extracted = self._extract_pdf_link_from_html(buffer, fetched.url)
+                        if extracted and extracted != url:
+                            return await self.download_pdf(
+                                session, extracted, doi, title,
+                                max_retries=max_retries - attempt,
+                                upload_to_r2=upload_to_r2,
+                                _depth=_depth + 1,
+                            )
+                    last_error = "Not a valid PDF"
+                    break
 
-                    filename = self._make_unique(filename)
-                    filepath = self.download_dir / filename
-                    filepath.write_bytes(buffer)
+                filename = self._make_unique(filename)
+                filepath = self.download_dir / filename
+                filepath.write_bytes(buffer)
 
-                    sha256 = hashlib.sha256(buffer).hexdigest()
-                    result.filename = filename
-                    result.success = True
-                    result.file_size = total_size
-                    result.sha256 = sha256
+                sha256 = hashlib.sha256(buffer).hexdigest()
+                result.filename = filename
+                result.success = True
+                result.file_size = total_size
+                result.sha256 = sha256
 
-                    self._manifest[filename] = {
-                        "doi": doi, "title": title, "pdf_url": url,
-                        "filename": filename, "file_size": total_size,
-                        "sha256": sha256,
-                        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                        "uploaded_to_r2": False,
-                    }
-                    self._save_manifest()
+                self._manifest[filename] = {
+                    "doi": doi, "title": title, "pdf_url": url,
+                    "filename": filename, "file_size": total_size,
+                    "sha256": sha256,
+                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "uploaded_to_r2": False,
+                }
+                self._save_manifest()
 
-                    if upload_to_r2 and self.r2_storage:
-                        r2_key = filename
-                        if not self.r2_storage.file_exists(r2_key):
-                            uploaded = self.r2_storage.upload_file(filepath, r2_key)
-                            if uploaded:
-                                self._manifest[filename]["uploaded_to_r2"] = True
-                                self._save_manifest()
-                                result.error = "Downloaded + uploaded to R2"
-                            else:
-                                result.error = "Downloaded but R2 upload failed"
-                        else:
+                if upload_to_r2 and self.r2_storage:
+                    r2_key = filename
+                    if not self.r2_storage.file_exists(r2_key):
+                        uploaded = self.r2_storage.upload_file(filepath, r2_key)
+                        if uploaded:
                             self._manifest[filename]["uploaded_to_r2"] = True
                             self._save_manifest()
-                            result.error = "Already exists in R2"
+                            result.error = "Downloaded + uploaded to R2"
+                        else:
+                            result.error = "Downloaded but R2 upload failed"
+                    else:
+                        self._manifest[filename]["uploaded_to_r2"] = True
+                        self._save_manifest()
+                        result.error = "Already exists in R2"
 
-                    return result
+                return result
 
             except asyncio.TimeoutError:
                 last_error = "Request timed out"
@@ -301,8 +346,46 @@ class ArticleDownloader:
         result.error = last_error
         return result
 
+    async def _fetch(
+        self,
+        session: aiohttp.ClientSession,
+        url: str,
+        timeout: aiohttp.ClientTimeout,
+    ) -> _Fetched:
+        """GET con redirecciones manuales: cada salto se valida antes de seguirlo.
+
+        Lee el cuerpo solo si el estado es 200 y corta (con error) al superar
+        ``MAX_FILE_SIZE``, de modo que un archivo truncado nunca se guarda.
+        """
+        current = url
+        for _hop in range(MAX_REDIRECTS + 1):
+            error = await _validate_url(current)
+            if error:
+                return _Fetched(url=current, error=error)
+            await self.rate_limiter.wait_if_needed(current)
+            async with session.get(current, timeout=timeout, allow_redirects=False) as resp:
+                location = resp.headers.get("Location")
+                if resp.status in _REDIRECT_STATUSES and location:
+                    current = urljoin(current, location)
+                    continue
+                if resp.status != 200:
+                    return _Fetched(url=current, status=resp.status, headers=dict(resp.headers))
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in resp.content.iter_chunked(CHUNK_SIZE):
+                    total += len(chunk)
+                    if total > MAX_FILE_SIZE:
+                        return _Fetched(
+                            url=current, status=200,
+                            error=f"File exceeds {MAX_FILE_SIZE} bytes",
+                        )
+                    chunks.append(chunk)
+                return _Fetched(url=current, status=200, body=b"".join(chunks))
+        return _Fetched(url=current, error="Too many redirects")
+
     @staticmethod
-    def _extract_pdf_link_from_html(html_bytes: bytes) -> str | None:
+    def _extract_pdf_link_from_html(html_bytes: bytes, base_url: str = "") -> str | None:
+        """Busca un enlace a PDF en una página HTML y lo resuelve contra ``base_url``."""
         text = html_bytes.decode("utf-8", errors="ignore")
         patterns = [
             r'href="([^"]*\.pdf[^"]*)"',
@@ -311,7 +394,8 @@ class ArticleDownloader:
         for pat in patterns:
             match = re.search(pat, text, re.IGNORECASE)
             if match:
-                return match.group(1)
+                href = html.unescape(match.group(1).strip())
+                return urljoin(base_url, href) if base_url else href
         return None
 
     async def download_batch(
@@ -387,7 +471,7 @@ class ArticleDownloader:
         )
 
         if upload_to_r2 and self.r2_storage:
-            self.r2_storage.upload_manifest(MANIFEST_PATH)
+            self.r2_storage.upload_manifest(self.manifest_path)
             logger.info("[Downloader] Manifest sincronizado a R2")
 
         return results
