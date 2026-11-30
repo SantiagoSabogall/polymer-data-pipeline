@@ -25,10 +25,14 @@ def _strip_jats_tags(text: str) -> str:
 
 
 async def fetch_crossref(
-    query: str, title_abs_only: bool = False, preserve_quotes: bool = False,
+    query: str,
+    title_abs_only: bool = False,
+    preserve_quotes: bool = False,
+    max_results: int = TOTAL_RESULTS_PER_QUERY,
 ) -> list[dict]:
     cache_key = make_cache_key(
         "Crossref", query, title_abs_only=title_abs_only, preserve_quotes=preserve_quotes,
+        max_results=max_results,
     )
     cached = get_cached(cache_key)
     if cached is not None:
@@ -104,7 +108,7 @@ async def fetch_crossref(
         url=URL,
         batch_size=CROSSREF_BATCH_SIZE,
         sleep_between=CROSSREF_SLEEP,
-        total_limit=TOTAL_RESULTS_PER_QUERY,
+        total_limit=max_results,
         build_params=build_params,
         extract_items=extract_items,
         extract_total=extract_total,

@@ -40,6 +40,14 @@ class TestBuildFetcherSpecs(unittest.TestCase):
         _, _, kwargs = specs[0]
         self.assertEqual(kwargs["max_results"], 100)
 
+    def test_passes_max_results_to_paged_fetchers(self) -> None:
+        specs = _build_fetcher_specs(
+            "(polyester)", sources=["Crossref", "Springer", "Elsevier"], max_results=40,
+        )
+        self.assertEqual(len(specs), 3)
+        for _, _, kwargs in specs:
+            self.assertEqual(kwargs["max_results"], 40)
+
     def test_adds_title_abs_only_for_custom_queries(self) -> None:
         specs = _build_fetcher_specs(
             "(polyester)", sources=["Crossref"], title_abs_only=True,

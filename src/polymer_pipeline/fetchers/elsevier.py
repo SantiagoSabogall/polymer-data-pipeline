@@ -18,8 +18,12 @@ logger = logging.getLogger(__name__)
 URL = "https://api.elsevier.com/content/search/scopus"
 
 
-async def fetch_elsevier(query: str, preserve_quotes: bool = False) -> list[dict]:
-    cache_key = make_cache_key("Elsevier", query, preserve_quotes=preserve_quotes)
+async def fetch_elsevier(
+    query: str, preserve_quotes: bool = False, max_results: int = TOTAL_RESULTS_PER_QUERY,
+) -> list[dict]:
+    cache_key = make_cache_key(
+        "Elsevier", query, preserve_quotes=preserve_quotes, max_results=max_results,
+    )
     cached = get_cached(cache_key)
     if cached is not None:
         logger.info("[Elsevier] Usando cache para: %s...", query[:60])
@@ -77,7 +81,7 @@ async def fetch_elsevier(query: str, preserve_quotes: bool = False) -> list[dict
         url=URL,
         batch_size=BATCH_SIZE,
         sleep_between=SLEEP_BETWEEN_BATCHES,
-        total_limit=TOTAL_RESULTS_PER_QUERY,
+        total_limit=max_results,
         build_params=build_params,
         extract_items=extract_items,
         extract_total=extract_total,

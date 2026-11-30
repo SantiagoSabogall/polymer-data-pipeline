@@ -41,7 +41,9 @@ _FETCHER_MAP: dict[str, tuple[Callable, tuple, dict]] = {
     "Lens":            (fetch_lens,            (),    {}),
 }
 
-_FETCHERS_WITH_MAX_RESULTS = {"PubMed", "OpenAlex", "MDPI", "SemanticScholar", "Lens"}
+_FETCHERS_WITH_MAX_RESULTS = {
+    "Crossref", "Springer", "Elsevier", "PubMed", "OpenAlex", "MDPI", "SemanticScholar", "Lens",
+}
 _FETCHERS_WITH_TITLE_ABS_ONLY = {"Crossref", "OpenAlex", "MDPI"}
 
 

@@ -92,6 +92,47 @@ class TestPageFetcherComplete(unittest.TestCase):
         self.assertTrue(fetcher.complete)
 
 
+class TestPageFetcherLimit(unittest.TestCase):
+    def _fetcher(self, total_limit: int, initial_start: int = 0) -> PageFetcher:
+        return PageFetcher(
+            url="https://example.org",
+            batch_size=100,
+            sleep_between=0,
+            total_limit=total_limit,
+            build_params=lambda start: {"offset": start},
+            extract_items=lambda d: d["message"]["items"],
+            extract_total=lambda d: d["message"]["total-results"],
+            initial_start=initial_start,
+        )
+
+    def test_results_are_trimmed_to_total_limit(self) -> None:
+        responses = [_FakeResp(200, _crossref_page(100, 1000)) for _ in range(3)]
+        mock_req = AsyncMock(side_effect=responses)
+        fetcher = self._fetcher(250)
+        with patch("polymer_pipeline.http.request_with_retry", mock_req):
+            items = asyncio.run(fetcher.run(MagicMock()))
+        self.assertEqual(len(items), 250)
+        self.assertEqual(mock_req.await_count, 3)
+        self.assertTrue(fetcher.complete)
+
+    def test_one_based_start_requests_same_number_of_batches(self) -> None:
+        responses = [_FakeResp(200, _crossref_page(100, 1000)) for _ in range(3)]
+        mock_req = AsyncMock(side_effect=responses)
+        fetcher = self._fetcher(250, initial_start=1)
+        with patch("polymer_pipeline.http.request_with_retry", mock_req):
+            items = asyncio.run(fetcher.run(MagicMock()))
+        self.assertEqual(len(items), 250)
+        self.assertEqual(mock_req.await_count, 3)
+
+    def test_under_limit_stops_at_total(self) -> None:
+        responses = [_FakeResp(200, _crossref_page(100, 150)), _FakeResp(200, _crossref_page(50, 150))]
+        fetcher = self._fetcher(250)
+        with patch("polymer_pipeline.http.request_with_retry",
+                   AsyncMock(side_effect=responses)):
+            items = asyncio.run(fetcher.run(MagicMock()))
+        self.assertEqual(len(items), 150)
+
+
 class TestFetchersCacheOnlyComplete(unittest.TestCase):
     """Crossref/Springer/Elsevier must not cache results with a failed batch."""
 
@@ -131,7 +172,10 @@ class TestFetchersCacheOnlyComplete(unittest.TestCase):
         key = set_cache.call_args.args[0]
         self.assertEqual(
             key,
-            make_cache_key("Crossref", "(polyester)", title_abs_only=False, preserve_quotes=False),
+            make_cache_key(
+                "Crossref", "(polyester)", title_abs_only=False, preserve_quotes=False,
+                max_results=250,
+            ),
         )
 
     def test_springer_partial_is_not_cached(self) -> None:
@@ -208,6 +252,9 @@ class TestFetcherCacheKeys(unittest.TestCase):
 
     def test_max_results_changes_key(self) -> None:
         for module_name, fn_name in [
+            ("crossref", "fetch_crossref"),
+            ("springer", "fetch_springer"),
+            ("elsevier", "fetch_elsevier"),
             ("pubmed", "fetch_pubmed"),
             ("openalex", "fetch_openalex"),
             ("mdpi", "fetch_mdpi"),

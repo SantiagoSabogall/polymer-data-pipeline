@@ -202,7 +202,8 @@ class PageFetcher:
         cur = self.initial_start if start is None else start
         self.complete = True
 
-        while cur < self.total_limit:
+        first = cur
+        while cur - first < self.total_limit and len(normalized) < self.total_limit:
             params = self.build_params(cur)
 
             try:
@@ -258,4 +259,4 @@ class PageFetcher:
             if self.sleep_between:
                 await asyncio.sleep(self.sleep_between)
 
-        return normalized
+        return normalized[: self.total_limit]
