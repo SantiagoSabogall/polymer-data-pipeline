@@ -12,6 +12,17 @@ from polymer_pipeline.settings import get_ncbi_api_key, get_ncbi_email
 logger = logging.getLogger(__name__)
 
 
+def _element_text(el: ET.Element | None) -> str:
+    """Texto completo de ``el``, incluido el de etiquetas en línea (<i>, <sub>...).
+
+    ``el.text`` solo devuelve el texto anterior al primer hijo, por lo que
+    títulos como ``<i>In situ</i> ...`` quedaban vacíos.
+    """
+    if el is None:
+        return ""
+    return " ".join("".join(el.itertext()).split())
+
+
 async def fetch_pubmed(
     query: str, max_results: int = 100, preserve_quotes: bool = False,
 ) -> list[dict]:
@@ -89,8 +100,7 @@ async def fetch_pubmed(
                 article_info = medline.find('Article') if medline is not None else None
                 if article_info is None:
                     continue
-                title_el = article_info.find('ArticleTitle')
-                title = title_el.text if title_el is not None else "Sin título"
+                title = _element_text(article_info.find('ArticleTitle')) or "Sin título"
                 author = "Desconocido"
                 author_list = article_info.find('AuthorList')
                 if author_list is not None and len(author_list) > 0:
@@ -121,8 +131,9 @@ async def fetch_pubmed(
                 if abstract_el is not None:
                     abstract_parts = []
                     for text_el in abstract_el.findall('AbstractText'):
-                        if text_el.text:
-                            abstract_parts.append(text_el.text)
+                        text = _element_text(text_el)
+                        if text:
+                            abstract_parts.append(text)
                     abstract = " ".join(abstract_parts)
 
                 pdf_url = ""
