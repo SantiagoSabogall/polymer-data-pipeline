@@ -191,6 +191,48 @@ class TestDedupe(unittest.TestCase):
         self.assertEqual(articles, [])
 
 
+class TestDedupeNormalizedTitles(unittest.TestCase):
+    """A DOI-less copy of an article with a DOI is a duplicate (normalized title)."""
+
+    def _run(self, articles: list[dict]) -> list[dict]:
+        results = {("L1", "q1"): [{
+            "level": "L1", "query": "q1", "source": "test", "ok": True,
+            "articles": articles,
+        }]}
+        return _dedupe(results, {"L1": ["q1"]})
+
+    def test_doi_less_copy_after_doi_record_is_dropped(self) -> None:
+        out = self._run([
+            {"doi": "10.1/a", "title": "PET Barrier Films", "source": "Springer"},
+            {"doi": "", "title": "PET barrier films.", "source": "OpenAlex"},
+        ])
+        self.assertEqual([a["doi"] for a in out], ["10.1/a"])
+
+    def test_doi_record_replaces_earlier_doi_less_copy(self) -> None:
+        out = self._run([
+            {"doi": "", "title": "PET  barrier films", "source": "OpenAlex"},
+            {"doi": "10.1/a", "title": "PET barrier films", "source": "Springer"},
+        ])
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["doi"], "10.1/a")
+        self.assertEqual(out[0]["level"], "L1")
+
+    def test_punctuation_and_case_differences_are_duplicates(self) -> None:
+        out = self._run([
+            {"doi": "", "title": "Poly(lactic acid): a review", "source": "OpenAlex"},
+            {"doi": "", "title": "poly(lactic acid) - A Review", "source": "OpenAlex"},
+        ])
+        self.assertEqual(len(out), 1)
+
+    def test_different_dois_with_same_title_are_kept(self) -> None:
+        out = self._run([
+            {"doi": "10.1/a", "title": "Editorial", "source": "Springer"},
+            {"doi": "10.1/b", "title": "Editorial", "source": "Springer"},
+        ])
+        self.assertEqual(len(out), 2)
+
+
+
 class TestSafeYear(unittest.TestCase):
     def test_valid_year(self) -> None:
         self.assertEqual(_safe_year({"year": "2023"}), 2023)

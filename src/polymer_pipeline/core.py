@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from typing import Callable
 
@@ -118,6 +119,14 @@ async def _collect(
     return results_by_query
 
 
+def _normalize_title(title: str | None) -> str:
+    """Lowercase a title and drop punctuation and repeated whitespace for dedupe."""
+    if not title:
+        return ""
+    words = re.findall(r"\w+", title.casefold())
+    return " ".join(words)
+
+
 def _dedupe(
     results_by_query: dict,
     queries: dict[str, list[str]],
@@ -127,6 +136,8 @@ def _dedupe(
     """Filtra y deduplica artículos de las queries dadas."""
     seen_dois: set[str] = set()
     seen_titles: set[str] = set()
+    # Normalized title -> index in all_articles of a kept record without DOI.
+    doi_less_index: dict[str, int] = {}
     all_articles: list[dict] = []
 
     for level, level_queries in queries.items():
@@ -140,14 +151,25 @@ def _dedupe(
                     continue
 
                 doi = art.get("doi", "")
-                title = art.get("title", "").lower().strip()
+                title = _normalize_title(art.get("title"))
 
-                if doi and doi not in seen_dois:
+                if doi:
+                    if doi in seen_dois:
+                        continue
                     seen_dois.add(doi)
+                    if title and title in doi_less_index:
+                        # Replace the earlier DOI-less copy, keeping its level.
+                        idx = doi_less_index.pop(title)
+                        art["level"] = all_articles[idx]["level"]
+                        all_articles[idx] = art
+                        continue
+                    if title:
+                        seen_titles.add(title)
                     art["level"] = level
                     all_articles.append(art)
-                elif not doi and title not in seen_titles:
+                elif title not in seen_titles:
                     seen_titles.add(title)
+                    doi_less_index[title] = len(all_articles)
                     art["level"] = level
                     all_articles.append(art)
 
