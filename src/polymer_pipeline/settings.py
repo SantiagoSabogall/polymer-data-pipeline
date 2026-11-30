@@ -74,8 +74,9 @@ def get_ncbi_api_key() -> str | None:
     return os.getenv("PUBMED_API_KEY")
 
 
-def get_openalex_email() -> str:
-    return os.getenv("OPENALEX_EMAIL", "[EMAIL_ADDRESS]")
+def get_openalex_email() -> str | None:
+    """Email for the OpenAlex polite pool, or None (``mailto`` is then omitted)."""
+    return os.getenv("OPENALEX_EMAIL") or None
 
 
 def get_openalex_api_key() -> str | None:

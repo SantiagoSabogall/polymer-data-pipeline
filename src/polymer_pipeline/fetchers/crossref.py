@@ -75,10 +75,12 @@ async def fetch_crossref(
                 author = f"{given} {family}".strip() or "Desconocido"
 
             year = ""
-            if "published-print" in item:
-                year = str(item["published-print"]["date-parts"][0][0])
-            elif "published-online" in item:
-                year = str(item["published-online"]["date-parts"][0][0])
+            for date_key in ("published-print", "published-online"):
+                parts = (item.get(date_key) or {}).get("date-parts") or [[None]]
+                first = parts[0][0] if parts and parts[0] else None
+                if first:
+                    year = str(first)
+                    break
 
             abstract = _strip_jats_tags(item.get("abstract", ""))
 
