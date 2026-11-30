@@ -107,6 +107,7 @@ async def fetch_crossref(
         return data.get("message", {}).get("total-results", 0)
 
     fetcher = PageFetcher(
+        limiter=get_rate_limiter("Crossref"),
         url=URL,
         batch_size=CROSSREF_BATCH_SIZE,
         sleep_between=CROSSREF_SLEEP,

@@ -87,7 +87,7 @@ async def fetch_semantic_scholar(
                 try:
                     await _throttle()
                     resp = await request_with_retry(
-                        session, "GET", SEMANTIC_SCHOLAR_BULK_URL,
+                        session, "GET", SEMANTIC_SCHOLAR_BULK_URL, limiter=limiter,
                         params=params, max_retries=3,
                     )
 

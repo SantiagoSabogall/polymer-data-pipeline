@@ -113,7 +113,7 @@ async def paginated_fetch(
 
                 try:
                     resp = await request_with_retry(
-                        session, "GET", OPENALEX_API_URL, params=params,
+                        session, "GET", OPENALEX_API_URL, limiter=limiter, params=params,
                         max_retries=3,
                     )
 

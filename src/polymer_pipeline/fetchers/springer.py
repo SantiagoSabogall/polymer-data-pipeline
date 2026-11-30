@@ -83,6 +83,7 @@ async def fetch_springer(
         return int(result_info[0].get("total", 0)) if result_info else 0
 
     fetcher = PageFetcher(
+        limiter=get_rate_limiter("Springer"),
         url=URL,
         batch_size=BATCH_SIZE,
         sleep_between=SLEEP_BETWEEN_BATCHES,

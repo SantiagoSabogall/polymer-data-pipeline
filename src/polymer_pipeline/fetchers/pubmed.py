@@ -51,7 +51,7 @@ async def fetch_pubmed(
         async with await make_session() as session:
             try:
                 resp = await request_with_retry(
-                    session, "GET", base_url + "esearch.fcgi",
+                    session, "GET", base_url + "esearch.fcgi", limiter=limiter,
                     params=search_params,
                 )
                 if resp is None or resp.status != 200:
@@ -79,7 +79,7 @@ async def fetch_pubmed(
                 fetch_params["api_key"] = get_ncbi_api_key()
             try:
                 resp = await request_with_retry(
-                    session, "GET", base_url + "efetch.fcgi",
+                    session, "GET", base_url + "efetch.fcgi", limiter=limiter,
                     params=fetch_params,
                 )
                 if resp is None or resp.status != 200:

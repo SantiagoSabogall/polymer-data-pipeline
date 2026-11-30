@@ -7,6 +7,8 @@ de headers de rate limit por API.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import asyncio
 import logging
 import random
@@ -16,6 +18,9 @@ from email.utils import parsedate_to_datetime
 
 import aiohttp
 from aiohttp import ClientTimeout, TCPConnector
+
+if TYPE_CHECKING:
+    from polymer_pipeline.rate_limiter import RateLimiter
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +65,7 @@ async def request_with_retry(
     url: str,
     max_retries: int = 5,
     max_retry_after: float = MAX_RETRY_AFTER,
+    limiter: "RateLimiter | None" = None,
     **kwargs,
 ) -> aiohttp.ClientResponse | None:
     """Realiza una petición HTTP con retry, backoff+jitter y manejo de 429/5xx.
@@ -74,6 +80,8 @@ async def request_with_retry(
     """
     for attempt in range(max_retries):
         try:
+            if limiter is not None:
+                await limiter.acquire()
             resp = await session.request(method, url, **kwargs)
 
             # ── 429: Too Many Requests ──────────────────────────
@@ -175,6 +183,7 @@ class PageFetcher:
         extract_total: Callable[[dict], int],
         name: str = "API",
         initial_start: int = 0,
+        limiter: "RateLimiter | None" = None,
     ) -> None:
         self.url = url
         self.batch_size = batch_size
@@ -185,6 +194,7 @@ class PageFetcher:
         self.extract_total = extract_total
         self.name = name
         self.initial_start = initial_start
+        self.limiter = limiter
         #: False si algún lote falló o se omitió en la última ejecución de ``run``.
         self.complete = True
 
@@ -207,7 +217,9 @@ class PageFetcher:
             params = self.build_params(cur)
 
             try:
-                resp = await request_with_retry(session, "GET", self.url, params=params)
+                resp = await request_with_retry(
+                    session, "GET", self.url, params=params, limiter=self.limiter,
+                )
             except Exception as e:
                 logger.error("[%s] Falló la petición en start=%d: %s", self.name, cur, e)
                 self.complete = False

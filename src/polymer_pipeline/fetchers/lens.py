@@ -74,7 +74,7 @@ async def fetch_lens(
             while len(normalized) < max_results:
                 try:
                     resp = await request_with_retry(
-                        session, "POST", LENS_API_URL,
+                        session, "POST", LENS_API_URL, limiter=limiter,
                         json=body, headers=headers, max_retries=2,
                     )
 

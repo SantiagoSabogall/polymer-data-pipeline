@@ -78,6 +78,7 @@ async def fetch_elsevier(
         return int(data.get("search-results", {}).get("opensearch:totalResults", 0))
 
     fetcher = PageFetcher(
+        limiter=get_rate_limiter("Elsevier"),
         url=URL,
         batch_size=BATCH_SIZE,
         sleep_between=SLEEP_BETWEEN_BATCHES,
