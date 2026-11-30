@@ -13,3 +13,9 @@ downloads
 dashboard.html
 consolidated_results.*
 tests
+API_KEY.env
+*.env
+!.env.example
+odd
+.atl
+.kiro

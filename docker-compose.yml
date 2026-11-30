@@ -6,5 +6,12 @@ services:
     env_file:
       - API_KEY.env
     volumes:
-      - .cache:/app/.cache
+      # Named volumes keep the image's ownership (user "app"), so the
+      # non-root container can write to them.
+      - api_cache:/app/.cache
+      - pdf_downloads:/app/downloads
     restart: unless-stopped
+
+volumes:
+  api_cache:
+  pdf_downloads:

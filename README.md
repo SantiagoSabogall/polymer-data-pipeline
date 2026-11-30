@@ -284,7 +284,17 @@ docker compose up --build
 
 The app will be available at `http://localhost:8501`.
 
-To use Cloudflare R2 for PDF storage, add your R2 credentials to `API_KEY.env` before building.
+The image installs the exact versions in `uv.lock` (`uv sync --frozen`) and runs as the unprivileged user `app` (uid 1000). `API_KEY.env` is never copied into the image; Compose passes it at runtime through `env_file`, so you don't need to rebuild after changing keys (`docker compose up -d` is enough).
+
+The API cache and downloaded PDFs live in the named volumes `api_cache` and `pdf_downloads`, so they survive `docker compose down` and container rebuilds. To copy the PDFs to your machine:
+
+```bash
+docker compose cp app:/app/downloads ./downloads
+```
+
+`docker compose down -v` deletes both volumes.
+
+To use Cloudflare R2 for PDF storage, add your R2 credentials to `API_KEY.env`.
 
 ### Cloudflare R2 Setup
 

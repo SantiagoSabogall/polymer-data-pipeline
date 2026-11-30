@@ -1,22 +1,33 @@
 FROM python:3.12-slim
 
+# Pinned uv binary, used only to install from uv.lock.
+COPY --from=ghcr.io/astral-sh/uv:0.12.5 /uv /bin/uv
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT=/app/.venv \
+    PATH="/app/.venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1
+
 WORKDIR /app
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
-    && rm -rf /var/lib/apt/lists/*
+# Dependencies first (cached layer), exactly as pinned in uv.lock.
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --frozen --no-dev --no-install-project
 
-# Copy project files
-COPY pyproject.toml README.md ./
+# Project code. The project is installed in editable mode on purpose: the
+# package resolves .cache/ and downloads/ relative to its source tree, so
+# they must live under /app (where the volumes are mounted).
 COPY src/ ./src/
 COPY app.py main.py ./
+COPY .streamlit/ ./.streamlit/
+RUN uv sync --frozen --no-dev
 
-# Install the package (production, non-editable)
-RUN pip install --no-cache-dir .
-
-# Create cache directory
-RUN mkdir -p .cache
+# Unprivileged runtime user owning only the writable directories.
+RUN useradd --create-home --uid 1000 app \
+    && mkdir -p .cache downloads \
+    && chown app:app .cache downloads
+USER app
 
 EXPOSE 8501
 
