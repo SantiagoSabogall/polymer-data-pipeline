@@ -8,9 +8,9 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import json
+import uuid
 import logging
 import sys
-from datetime import date
 from pathlib import Path
 from urllib.parse import quote
 
@@ -50,6 +50,7 @@ from polymer_pipeline.core import (
     compute_quality_metrics,
     download_and_upload_pdfs,
     download_pdfs,
+    _safe_year,
     filter_articles,
     run_pipeline,
 )
@@ -126,21 +127,50 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-st.markdown("""
-<script>
-document.addEventListener('keydown', function(e) {
-    if (e.ctrlKey && e.key === 'Enter') {
-        var btn = document.querySelector('button[kind="primary"]');
-        if (btn) btn.click();
-    }
-    if (e.key === 'Escape') {
-        var newBtn = Array.from(document.querySelectorAll('button'))
-            .find(function(b) { return b.innerText.indexOf('Nueva b') !== -1; });
-        if (newBtn) newBtn.click();
-    }
-});
-</script>
-""", unsafe_allow_html=True)
+
+def _flash(kind: str, message: str) -> None:
+    """Queue a message to show on the next run (survives ``st.rerun``)."""
+    st.session_state["_flash"] = (kind, message)
+
+
+def _show_flash() -> None:
+    flash = st.session_state.pop("_flash", None)
+    if flash:
+        kind, message = flash
+        {"success": st.success, "error": st.error, "warning": st.warning}.get(
+            kind, st.info,
+        )(message)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached_r2_status():
+    """R2 bucket stats; listing the whole bucket on every rerun is slow."""
+    return get_r2_status()
+
+
+def _new_group(name: str, terms: list[str]) -> dict:
+    return {"id": uuid.uuid4().hex[:8], "name": name, "terms": list(terms)}
+
+
+def _reset_builder_groups(groups: list[dict]) -> None:
+    st.session_state["builder_groups"] = [
+        _new_group(g.get("name", f"Grupo {i+1}"), g.get("terms", []))
+        for i, g in enumerate(groups)
+    ]
+
+
+def _add_group() -> None:
+    groups = st.session_state["builder_groups"]
+    groups.append(_new_group(f"Grupo {len(groups)+1}", []))
+
+
+def _delete_group(group_id: str) -> None:
+    st.session_state["builder_groups"] = [
+        g for g in st.session_state["builder_groups"] if g["id"] != group_id
+    ]
+    for prefix in ("gname_", "gterms_"):
+        st.session_state.pop(f"{prefix}{group_id}", None)
+
 
 # ── Estado de sesión ──────────────────────────────────────────────────
 if "articles" not in st.session_state:
@@ -149,6 +179,8 @@ if "search_mode_used" not in st.session_state:
     st.session_state["search_mode_used"] = "Presets (L1-L4)"
 
 has_data = len(st.session_state["articles"]) > 0
+
+_show_flash()
 
 # ════════════════════════════════════════════════════════════════════════
 #  ESTADO 1: Búsqueda (no hay resultados)
@@ -166,6 +198,8 @@ if not has_data:
         )
         if selected_preset != "(nueva)":
             preset_data = saved_presets[selected_preset]
+    else:
+        selected_preset = "(nueva)"
 
     # ── Modo de búsqueda ────────────────────────────────────────────
     search_mode = st.radio(
@@ -232,10 +266,12 @@ if not has_data:
         ])
         default_operator = preset_data.get("bool_operator", "AND")
 
-        if "builder_groups" not in st.session_state:
-            st.session_state["builder_groups"] = default_groups
-
-        groups = st.session_state["builder_groups"]
+        if (
+            "builder_groups" not in st.session_state
+            or st.session_state.get("builder_preset") != selected_preset
+        ):
+            _reset_builder_groups(default_groups)
+            st.session_state["builder_preset"] = selected_preset
 
         bool_operator = st.radio(
             "Combinar grupos con:",
@@ -244,48 +280,48 @@ if not has_data:
             horizontal=True,
         )
 
-        new_groups = []
-        for i, group in enumerate(groups):
+        for i, group in enumerate(st.session_state["builder_groups"]):
+            gid = group["id"]
             with st.expander(f"Grupo {i+1}: {group['name']}", expanded=True):
-                name = st.text_input(
-                    "Nombre:", value=group["name"], key=f"gname_{i}"
+                group["name"] = st.text_input(
+                    "Nombre:", value=group["name"], key=f"gname_{gid}"
                 )
                 terms_str = st.text_area(
                     "Terminos (uno por línea):",
                     value="\n".join(group["terms"]),
                     height=80,
-                    key=f"gterms_{i}",
+                    key=f"gterms_{gid}",
                 )
-                terms = [
+                group["terms"] = [
                     t.strip() for t in terms_str.split("\n") if t.strip()
                 ]
                 col_del, _ = st.columns([1, 4])
                 with col_del:
-                    if st.button("Eliminar", key=f"del_{i}"):
-                        pass
-                    else:
-                        new_groups.append({"name": name, "terms": terms})
+                    st.button(
+                        "Eliminar", key=f"del_{gid}",
+                        on_click=_delete_group, args=(gid,),
+                    )
 
-        groups = [g for g in new_groups if g["terms"]]
+        # Empty groups stay on screen (the user is still typing) but are
+        # left out of the query.
+        groups = [
+            {"name": g["name"], "terms": g["terms"]}
+            for g in st.session_state["builder_groups"]
+            if g["terms"]
+        ]
 
         col_add, col_preview = st.columns([1, 2])
         with col_add:
-            if st.button("Agregar grupo"):
-                groups.append(
-                    {"name": f"Grupo {len(groups)+1}", "terms": []}
-                )
+            st.button("Agregar grupo", on_click=_add_group)
 
-        if groups and all(g["terms"] for g in groups):
+        if groups:
             generated_query = build_boolean_query(groups, bool_operator)
             with col_preview:
                 st.caption("Query generada:")
                 st.code(generated_query, language=None)
 
         use_filter = st.checkbox("Aplicar filtro de relevancia", value=True)
-        st.session_state["builder_groups"] = groups
-        builder_groups = (
-            groups if all(g["terms"] for g in groups) else None
-        )
+        builder_groups = groups or None
 
     # ── Fuentes + Parámetros ────────────────────────────────────────
     st.divider()
@@ -342,7 +378,7 @@ if not has_data:
                     saved = _load_presets()
                     saved[save_name] = preset_config
                     _save_presets(saved)
-                    st.success(f"Guardado: {save_name}")
+                    _flash("success", f"Guardado: {save_name}")
                     st.rerun()
                 else:
                     st.warning("Escribe un nombre")
@@ -350,7 +386,8 @@ if not has_data:
     # ── Ejecutar Pipeline ───────────────────────────────────────────
     st.divider()
     run_clicked = st.button(
-        "Ejecutar Pipeline", type="primary", use_container_width=True
+        "Ejecutar Pipeline", type="primary", use_container_width=True,
+        shortcut="ctrl+enter",
     )
 
     if run_clicked:
@@ -453,7 +490,16 @@ with st.sidebar:
     search_filter = st.text_input(
         "Buscar en resultados:", placeholder="título, autor, DOI..."
     )
-    year_range = st.slider("Rango de años", 1990, date.today().year, (2015, date.today().year))
+    known_years = [y for y in (_safe_year(a) for a in articles) if y]
+    if known_years:
+        y_lo, y_hi = min(known_years), max(known_years)
+        if y_lo == y_hi:
+            y_lo -= 1
+        year_range = st.slider("Rango de años", y_lo, y_hi, (y_lo, y_hi))
+        include_unknown_year = st.checkbox("Incluir artículos sin año", value=True)
+    else:
+        year_range = None
+        include_unknown_year = True
     filter_by_source = st.multiselect(
         "Filtrar por fuente:", SOURCE_NAMES, default=SOURCE_NAMES
     )
@@ -469,7 +515,7 @@ with st.sidebar:
 # ── Main content ───────────────────────────────────────────────────────
 st.title("SciSearch")
 
-if st.button("Nueva búsqueda", use_container_width=True):
+if st.button("Nueva búsqueda", use_container_width=True, shortcut="escape"):
     st.session_state["articles"] = []
     st.rerun()
 
@@ -482,6 +528,7 @@ filtered = filter_articles(
     articles,
     query=search_filter,
     year_range=year_range,
+    include_unknown_year=include_unknown_year,
     sources=filter_by_source,
     levels=effective_levels,
 )
@@ -724,7 +771,7 @@ with col_exp3:
 st.divider()
 st.subheader("Descargar PDFs")
 
-r2_status = get_r2_status()
+r2_status = _cached_r2_status()
 if r2_status:
     r2_c1, r2_c2 = st.columns(2)
     r2_c1.metric("PDFs en R2", r2_status["count"])
@@ -782,9 +829,11 @@ if total_pdf_available > 0:
                 skipped = r2_result.get("skipped", 0)
                 failed = r2_result.get("failed", 0)
                 total = r2_result.get("total", 0)
-                st.success(
+                _cached_r2_status.clear()
+                _flash(
+                    "success",
                     f"{uploaded} subidos, {skipped} ya existían, "
-                    f"{failed} fallidos ({total} totales)"
+                    f"{failed} fallidos ({total} totales)",
                 )
                 st.rerun()
             except Exception as e:
@@ -823,7 +872,7 @@ if total_pdf_available > 0:
 
                 ok = sum(1 for r in local_results if r.success)
                 fail = sum(1 for r in local_results if not r.success)
-                st.success(f"{ok} descargados, {fail} fallidos ({len(local_results)} totales)")
+                _flash("success", f"{ok} descargados, {fail} fallidos ({len(local_results)} totales)")
                 st.rerun()
             except Exception as e:
                 progress_bar.empty()
@@ -863,7 +912,8 @@ if r2_status and r2_status["count"] > 0 and is_r2_admin_enabled():
                 if del_result.get("unauthorized"):
                     st.error("Contraseña incorrecta. No se eliminó nada.")
                 else:
-                    st.success(f"Eliminados {del_result['deleted']} archivos de R2")
+                    _cached_r2_status.clear()
+                    _flash("success", f"Eliminados {del_result['deleted']} archivos de R2")
                     st.session_state["confirm_delete_r2"] = False
                     st.rerun()
         with del_col2:

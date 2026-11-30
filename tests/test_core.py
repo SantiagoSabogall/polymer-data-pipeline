@@ -292,6 +292,14 @@ class TestFilterArticles(unittest.TestCase):
         result = filter_articles(self.articles, year_range=(2022, 2023))
         self.assertEqual(len(result), 2)
 
+
+    def test_year_range_can_keep_articles_without_year(self) -> None:
+        articles = [{"title": "A", "year": "2022"}, {"title": "B", "year": ""},
+                    {"title": "C", "year": "1999"}]
+        kept = filter_articles(articles, year_range=(2020, 2023), include_unknown_year=True)
+        self.assertEqual([a["title"] for a in kept], ["A", "B"])
+        dropped = filter_articles(articles, year_range=(2020, 2023))
+        self.assertEqual([a["title"] for a in dropped], ["A"])
     def test_source_filter(self) -> None:
         result = filter_articles(self.articles, sources=["Crossref"])
         self.assertEqual(len(result), 1)

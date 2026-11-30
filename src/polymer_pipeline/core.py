@@ -262,8 +262,13 @@ def filter_articles(
     year_range: tuple[int, int] | None = None,
     sources: list[str] | None = None,
     levels: list[str] | None = None,
+    include_unknown_year: bool = False,
 ) -> list[dict]:
-    """Filtra artículos según criterios del usuario (post-pipeline)."""
+    """Filtra artículos según criterios del usuario (post-pipeline).
+
+    Con ``include_unknown_year=True`` los artículos sin año válido pasan el
+    filtro de años; por defecto se descartan cuando hay ``year_range``.
+    """
     result = articles
 
     if query:
@@ -280,7 +285,8 @@ def filter_articles(
         y_min, y_max = year_range
         result = [
             a for a in result
-            if _safe_year(a) and y_min <= _safe_year(a) <= y_max
+            if (_safe_year(a) and y_min <= _safe_year(a) <= y_max)
+            or (include_unknown_year and not _safe_year(a))
         ]
 
     if sources:
