@@ -81,6 +81,7 @@ R2_ACCESS_KEY=your_r2_access_key
 R2_SECRET_KEY=your_r2_secret_key
 R2_ENDPOINT=https://your_account_id.r2.cloudflarestorage.com
 R2_BUCKET_NAME=polymer-papers
+R2_ADMIN_PASSWORD=choose_a_strong_password
 ```
 
 Keys for Springer, Elsevier, Semantic Scholar, and Lens are optional but significantly increase rate limits. Crossref and PubMed work without keys at reduced rates. R2 is optional — the pipeline works without it.
@@ -297,6 +298,7 @@ To use Cloudflare R2 for PDF storage, add your R2 credentials to `API_KEY.env` b
    R2_BUCKET_NAME=polymer-papers
    ```
 4. PDFs will automatically upload to R2 when you use the "Upload to R2" button in the app
+5. Optional: set `R2_ADMIN_PASSWORD` to enable the "Eliminar todos los PDFs de R2" action. The app hides that action when the variable is empty, and asks for the password before deleting. Leave it empty on public deployments unless you need it.
 
 ## Testing
 

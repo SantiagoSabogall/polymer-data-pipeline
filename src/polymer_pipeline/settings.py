@@ -107,3 +107,8 @@ def get_r2_endpoint() -> str | None:
 
 def get_r2_bucket_name() -> str:
     return os.getenv("R2_BUCKET_NAME", "polymer-papers")
+
+
+def get_r2_admin_password() -> str | None:
+    """Contraseña que habilita acciones destructivas sobre R2 (vacía = deshabilitadas)."""
+    return os.getenv("R2_ADMIN_PASSWORD") or None

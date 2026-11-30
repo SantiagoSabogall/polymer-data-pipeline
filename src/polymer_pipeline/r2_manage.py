@@ -6,11 +6,13 @@ PDFs en R2, diseñadas para ser llamadas desde la interfaz de usuario.
 
 from __future__ import annotations
 
+import hmac
 import logging
 from typing import Callable
 
 from polymer_pipeline.downloader import ArticleDownloader
 from polymer_pipeline.r2_storage import get_r2_client
+from polymer_pipeline.settings import get_r2_admin_password
 
 logger = logging.getLogger(__name__)
 
@@ -66,12 +68,32 @@ async def upload_pdfs_to_r2(
     }
 
 
-def delete_all_from_r2() -> dict:
+def is_r2_admin_enabled() -> bool:
+    """True si hay una contraseña de administración de R2 configurada."""
+    return get_r2_admin_password() is not None
+
+
+def check_r2_admin_password(candidate: str | None) -> bool:
+    """Compara ``candidate`` con ``R2_ADMIN_PASSWORD`` en tiempo constante."""
+    expected = get_r2_admin_password()
+    if not expected or not candidate:
+        return False
+    return hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
+
+
+def delete_all_from_r2(password: str | None) -> dict:
     """Elimina todos los archivos del bucket R2.
 
+    Requiere la contraseña de ``R2_ADMIN_PASSWORD``. Si no está configurada o
+    no coincide, no borra nada y devuelve ``unauthorized: True``.
+
     Returns:
-        Dict con {deleted, errors}.
+        Dict con {deleted, errors} (y ``unauthorized`` si se rechazó).
     """
+    if not check_r2_admin_password(password):
+        logger.warning("[R2 Manage] Borrado masivo rechazado: contraseña de admin inválida")
+        return {"deleted": 0, "errors": 1, "unauthorized": True}
+
     r2 = get_r2_client()
     if not r2:
         return {"deleted": 0, "errors": 1}

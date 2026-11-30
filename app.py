@@ -56,7 +56,7 @@ from polymer_pipeline.core import (
 from polymer_pipeline.dict import LEVELS, build_boolean_query, build_filter_rules
 from polymer_pipeline.export import _bibtex_string, _csv_string
 from polymer_pipeline.plots_interactive import generate_interactive_plots
-from polymer_pipeline.r2_manage import delete_all_from_r2, get_r2_status
+from polymer_pipeline.r2_manage import delete_all_from_r2, get_r2_status, is_r2_admin_enabled
 from polymer_pipeline.settings import load_settings
 from polymer_pipeline.sources import SOURCE_NAMES, SOURCES
 
@@ -832,8 +832,8 @@ if total_pdf_available > 0:
 else:
     st.caption("No hay artículos con PDF disponible en los resultados actuales.")
 
-# Gestión de R2
-if r2_status and r2_status["count"] > 0:
+# Gestión de R2 (solo si hay R2_ADMIN_PASSWORD configurada)
+if r2_status and r2_status["count"] > 0 and is_r2_admin_enabled():
     st.markdown("---")
     st.subheader("Gestionar R2")
     st.warning(
@@ -850,11 +850,19 @@ if r2_status and r2_status["count"] > 0:
 
     if st.session_state.get("confirm_delete_r2"):
         st.error("¿Estás seguro? Se eliminarán TODOS los archivos de R2.")
+        admin_password = st.text_input(
+            "Contraseña de administrador (R2_ADMIN_PASSWORD):",
+            type="password",
+            key="r2_admin_password",
+        )
         del_col1, del_col2, _ = st.columns([1, 1, 2])
         with del_col1:
             if st.button("Sí, eliminar todo", type="primary", key="confirm_del_yes"):
                 with st.spinner("Eliminando..."):
-                    del_result = delete_all_from_r2()
+                    del_result = delete_all_from_r2(admin_password)
+                if del_result.get("unauthorized"):
+                    st.error("Contraseña incorrecta. No se eliminó nada.")
+                else:
                     st.success(f"Eliminados {del_result['deleted']} archivos de R2")
                     st.session_state["confirm_delete_r2"] = False
                     st.rerun()
