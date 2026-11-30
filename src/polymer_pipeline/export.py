@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import logging
+import re
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -18,7 +19,7 @@ def _csv_string(articles: list[dict]) -> str:
     writer = csv.DictWriter(output, fieldnames=fieldnames)
     writer.writeheader()
     for art in articles:
-        writer.writerow({k: art.get(k, "") for k in fieldnames})
+        writer.writerow({k: _csv_safe(art.get(k, "")) for k in fieldnames})
     return output.getvalue()
 
 
@@ -27,11 +28,11 @@ def _bibtex_string(articles: list[dict]) -> str:
     lines: list[str] = []
     for i, art in enumerate(articles):
         source = art.get("source", "Unknown")[:3]
-        year = art.get("year", "nodate")
+        year = art.get("year") or "nodate"
         key = f"{source}_{year}_{i+1}"
-        title = _sanitize_bibtex(art.get("title", ""))
-        author = _sanitize_bibtex(art.get("author", ""))
-        journal = _sanitize_bibtex(art.get("journal", ""))
+        title = _sanitize_bibtex(art.get("title"))
+        author = _sanitize_bibtex(art.get("author"))
+        journal = _sanitize_bibtex(art.get("journal"))
         doi = art.get("doi", "")
         lines.append(f"@article{{{key},")
         lines.append(f"  title = {{{title}}},")
@@ -138,7 +139,33 @@ def export_all(
     return results
 
 
-def _sanitize_bibtex(text: str) -> str:
-    text = text.replace("&", "\\&")
-    text = text.replace("{", "\\{").replace("}", "\\}")
-    return text
+_BIBTEX_ESCAPES = {
+    "\\": r"\textbackslash{}",
+    "&": r"\&",
+    "%": r"\%",
+    "$": r"\$",
+    "#": r"\#",
+    "_": r"\_",
+    "{": r"\{",
+    "}": r"\}",
+    "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
+}
+_BIBTEX_RE = re.compile("|".join(re.escape(c) for c in _BIBTEX_ESCAPES))
+
+# Leading characters that make spreadsheet apps treat a cell as a formula.
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _sanitize_bibtex(text: str | None) -> str:
+    """Escape LaTeX special characters in a BibTeX field value."""
+    if not text:
+        return ""
+    return _BIBTEX_RE.sub(lambda m: _BIBTEX_ESCAPES[m.group(0)], str(text))
+
+
+def _csv_safe(value):
+    """Prefix a quote to text cells that a spreadsheet would run as a formula."""
+    if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
+        return "'" + value
+    return value
