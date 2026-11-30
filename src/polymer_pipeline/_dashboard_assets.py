@@ -123,7 +123,7 @@ DASHBOARD_CSS = """
     }
 
     .search-box::before {
-        content: '\uD83D\uDD0D';
+        content: '\U0001F50D';
         position: absolute; left: 1rem; top: 50%;
         transform: translateY(-50%); font-size: 1rem; opacity: 0.5;
     }
@@ -322,7 +322,14 @@ DASHBOARD_JS = """
             .replace(/&/g, '&amp;')
             .replace(/</g, '&lt;')
             .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;');
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }}
+
+    function _safeUrl(u) {{
+        if (u == null) return '';
+        const s = String(u).trim();
+        return /^https?:\\/\\//i.test(s) ? s : '';
     }}
 
     const dataset = {results_json};
@@ -362,7 +369,7 @@ DASHBOARD_JS = """
             const doiHtml = item.doi
                 ? `<a class="doi-link"
                       href="https://doi.org/${{encodeURIComponent(item.doi)}}"
-                      target="_blank">\uD83D\uDD17 ${{_esc(item.doi)}}</a>`
+                      target="_blank">\U0001F517 ${{_esc(item.doi)}}</a>`
                 : '<span style="color:var(--text-muted); font-style:italic;">No disponible</span>';
 
             const abstractId = "abstract-" + Math.random().toString(36).substr(2, 9);
@@ -380,10 +387,10 @@ DASHBOARD_JS = """
                   `${{_esc(item.abstract)}}</div>`
                 : '';
 
-            const hasPdf = item.pdf_url && item.pdf_url.trim().length > 0;
-            const pdfButtonHtml = hasPdf
-                ? `<a class="pdf-btn" href="${{item.pdf_url}}" target="_blank">\uD83D\uDCC4 PDF</a>`
-                : `<span class="pdf-btn no-pdf">\uD83D\uDCC4 Sin PDF</span>`;
+            const pdfUrl = _safeUrl(item.pdf_url);
+            const pdfButtonHtml = pdfUrl
+                ? `<a class="pdf-btn" href="${{_esc(pdfUrl)}}" target="_blank" rel="noopener noreferrer">\U0001F4C4 PDF</a>`
+                : `<span class="pdf-btn no-pdf">\U0001F4C4 Sin PDF</span>`;
 
             tr.innerHTML = `
                 <td>${{levelBadge}}</td>

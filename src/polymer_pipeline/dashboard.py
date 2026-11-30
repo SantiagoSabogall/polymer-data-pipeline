@@ -113,6 +113,23 @@ def _source_buttons_html():
     return "\n                ".join(buttons)
 
 
+def _json_for_script(data) -> str:
+    """Serializa ``data`` para incrustarlo de forma segura dentro de ``<script>``.
+
+    Escapa ``<``, ``>`` y ``&`` (evita cerrar el ``<script>`` con
+    ``</script>`` o abrir comentarios HTML) y los separadores de línea
+    U+2028/U+2029. El resultado sigue siendo JSON válido equivalente.
+    """
+    return (
+        json.dumps(data, ensure_ascii=False)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
 def generate_dashboard(results, plots=None):
     if plots is None:
         plots = {}
@@ -121,10 +138,13 @@ def generate_dashboard(results, plots=None):
 
     css_vars, stat_rules, badge_rules = _build_css_vars(LEVELS, results)
 
-    css = DASHBOARD_CSS.format(
-        css_vars=css_vars,
-        stat_rules=stat_rules,
-        badge_rules=badge_rules,
+    # El CSS usa llaves literales: se sustituyen solo los marcadores conocidos
+    # (``str.format`` fallaba con KeyError sobre ``:root { ... }``).
+    css = (
+        DASHBOARD_CSS
+        .replace("{css_vars}", css_vars)
+        .replace("{stat_rules}", stat_rules)
+        .replace("{badge_rules}", badge_rules)
     )
 
     stats_cards = _stat_cards_html(level_counts, total_articles, LEVELS)
@@ -132,7 +152,7 @@ def generate_dashboard(results, plots=None):
     level_buttons = _level_buttons_html(LEVELS)
     source_buttons = _source_buttons_html()
     level_keys_json = json.dumps([level["key"].lower() for level in LEVELS])
-    results_json = json.dumps(results, ensure_ascii=False)
+    results_json = _json_for_script(results)
 
     chart_titles = {
         "year":     "Evolución de Publicaciones por Año",
