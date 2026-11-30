@@ -11,6 +11,8 @@ import asyncio
 import logging
 import random
 from collections.abc import Callable
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 import aiohttp
 from aiohttp import ClientTimeout, TCPConnector
@@ -29,61 +31,92 @@ def _backoff_with_jitter(attempt: int, max_wait: float = 60.0) -> float:
 
 # ── Request con retry ──────────────────────────────────────────────────
 
+#: Espera máxima (s) que se acepta por un 429. Si el servidor pide más
+#: (p. ej. cuota diaria agotada), se devuelve el 429 al llamador en vez de
+#: bloquear la ejecución durante horas.
+MAX_RETRY_AFTER: float = 60.0
+
+
+def _parse_retry_after(value: str | None) -> float | None:
+    """Interpreta ``Retry-After`` en segundos o como fecha HTTP."""
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+
 
 async def request_with_retry(
     session: aiohttp.ClientSession,
     method: str,
     url: str,
     max_retries: int = 5,
+    max_retry_after: float = MAX_RETRY_AFTER,
     **kwargs,
 ) -> aiohttp.ClientResponse | None:
     """Realiza una petición HTTP con retry, backoff+jitter y manejo de 429/5xx.
 
+    Un 429 se reintenta solo si la espera pedida no supera ``max_retry_after``.
+    Si la supera, o si es el último intento, se devuelve la respuesta 429 para
+    que el llamador decida (abortar, marcar resultado parcial, etc.).
+
     Returns:
-        ClientResponse si éxito, None si se agotaron reintentos.
+        ClientResponse si éxito o 429 no reintentable; None si se agotaron
+        los reintentos por errores 5xx.
     """
     for attempt in range(max_retries):
         try:
             resp = await session.request(method, url, **kwargs)
-            try:
-                # ── 429: Too Many Requests ──────────────────────────
-                if resp.status == 429:
-                    retry_after = resp.headers.get("Retry-After")
-                    if retry_after:
-                        try:
-                            wait = float(retry_after)
-                        except ValueError:
-                            wait = _backoff_with_jitter(attempt)
-                    else:
-                        wait = _backoff_with_jitter(attempt)
 
-                    remaining = resp.headers.get("X-RateLimit-Remaining")
-                    reset = resp.headers.get("X-RateLimit-Reset")
+            # ── 429: Too Many Requests ──────────────────────────
+            if resp.status == 429:
+                wait = _parse_retry_after(resp.headers.get("Retry-After"))
+                server_asked = wait is not None
+                if wait is None:
+                    wait = min(_backoff_with_jitter(attempt), max_retry_after)
+
+                remaining = resp.headers.get("X-RateLimit-Remaining")
+                reset = resp.headers.get("X-RateLimit-Reset")
+                if (server_asked and wait > max_retry_after) or attempt == max_retries - 1:
                     logger.warning(
-                        "[HTTP] 429 en %s (intento %d/%d). Esperando %.1fs"
+                        "[HTTP] 429 en %s (intento %d/%d). Retry-After=%s excede el"
+                        " límite o no quedan intentos; se devuelve al llamador"
                         " (Remaining=%s, Reset=%s)",
-                        url[:60], attempt + 1, max_retries, wait, remaining, reset,
+                        url[:60], attempt + 1, max_retries,
+                        resp.headers.get("Retry-After"), remaining, reset,
                     )
-                    await asyncio.sleep(wait)
-                    continue
+                    return resp
 
-                # ── 5xx: Server Error ──────────────────────────────
-                if resp.status >= 500:
-                    wait = _backoff_with_jitter(attempt)
-                    logger.warning(
-                        "[HTTP] %d en %s (intento %d/%d). Backoff %.1fs",
-                        resp.status, url[:60], attempt + 1, max_retries, wait,
-                    )
-                    await asyncio.sleep(wait)
-                    continue
+                logger.warning(
+                    "[HTTP] 429 en %s (intento %d/%d). Esperando %.1fs"
+                    " (Remaining=%s, Reset=%s)",
+                    url[:60], attempt + 1, max_retries, wait, remaining, reset,
+                )
+                await resp.release()
+                await asyncio.sleep(wait)
+                continue
 
-                # ── Éxito ──────────────────────────────────────────
-                return resp
-            finally:
-                # Liberar respuesta en caso de retry (429/5xx) para evitar leaks.
-                # En caso de éxito, la referencia se devuelve y el caller es responsable.
-                if resp.status == 429 or resp.status >= 500:
-                    await resp.release()
+            # ── 5xx: Server Error ──────────────────────────────
+            if resp.status >= 500:
+                wait = _backoff_with_jitter(attempt)
+                logger.warning(
+                    "[HTTP] %d en %s (intento %d/%d). Backoff %.1fs",
+                    resp.status, url[:60], attempt + 1, max_retries, wait,
+                )
+                await resp.release()
+                await asyncio.sleep(wait)
+                continue
+
+            # ── Éxito (o error 4xx que decide el llamador) ─────
+            return resp
 
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             if attempt < max_retries - 1:
@@ -185,6 +218,14 @@ class PageFetcher:
                 self.complete = False
                 cur += self.batch_size
                 continue
+
+            if resp.status == 429:
+                logger.warning(
+                    "[%s] 429 persistente en start=%d. Se detiene la paginación.",
+                    self.name, cur,
+                )
+                self.complete = False
+                break
 
             if resp.status != 200:
                 logger.warning(
