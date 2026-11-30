@@ -53,7 +53,7 @@ from polymer_pipeline.core import (
     filter_articles,
     run_pipeline,
 )
-from polymer_pipeline.dict import LEVELS, build_boolean_query
+from polymer_pipeline.dict import LEVELS, build_boolean_query, build_filter_rules
 from polymer_pipeline.export import _bibtex_string, _csv_string
 from polymer_pipeline.plots_interactive import generate_interactive_plots
 from polymer_pipeline.r2_manage import delete_all_from_r2, get_r2_status
@@ -383,7 +383,7 @@ if not has_data:
                 custom_queries = {"custom": [generated_query]}
                 if use_filter:
                     custom_filter_rules = {
-                        "custom": [g["terms"] for g in builder_groups]
+                        "custom": build_filter_rules(builder_groups, bool_operator)
                     }
                 else:
                     custom_filter_rules = {"custom": []}

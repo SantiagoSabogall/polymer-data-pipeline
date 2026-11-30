@@ -59,6 +59,21 @@ class TestDictCleanTerms(unittest.TestCase):
 
 
 class TestParseBooleanQuery(unittest.TestCase):
+    def test_builder_or_filter_rules_accept_any_term(self) -> None:
+        from polymer_pipeline.dict import build_filter_rules
+        from polymer_pipeline.filters import passes_filter
+
+        groups = [
+            {"name": "M", "terms": ["polyester", "PET"]},
+            {"name": "P", "terms": ["barrier", "permeability"]},
+        ]
+        art = {"title": "Barrier films", "abstract": "", "source": "Crossref"}
+        or_rules = {"custom": build_filter_rules(groups, "OR")}
+        and_rules = {"custom": build_filter_rules(groups, "AND")}
+        self.assertEqual(or_rules["custom"], [["polyester", "PET", "barrier", "permeability"]])
+        self.assertTrue(passes_filter(art, "custom", or_rules, title_abs_only=True))
+        self.assertFalse(passes_filter(art, "custom", and_rules, title_abs_only=True))
+
     def test_parses_groups_and_terms(self) -> None:
         query = '(a OR "b c" OR d) AND (e OR f)'
         self.assertEqual(parse_boolean_query(query), [["a", "b c", "d"], ["e", "f"]])
@@ -66,6 +81,60 @@ class TestParseBooleanQuery(unittest.TestCase):
     def test_empty_or_none_returns_empty(self) -> None:
         self.assertEqual(parse_boolean_query(""), [])
         self.assertEqual(parse_boolean_query(None), [])  # type: ignore[arg-type]
+
+    def test_or_between_groups_merges_into_one_group(self) -> None:
+        query = "(polyester OR PET) OR (barrier OR permeability)"
+        self.assertEqual(
+            parse_boolean_query(query),
+            [["polyester", "PET", "barrier", "permeability"]],
+        )
+
+    def test_or_between_groups_renders_without_stray_parentheses(self) -> None:
+        query = "(polyester OR PET) OR (barrier OR permeability)"
+        result = build_pubmed_query(query)
+        self.assertNotIn("PET)", result)
+        self.assertNotIn("(barrier[", result)
+        self.assertEqual(
+            result,
+            "(polyester[Title/Abstract] OR PET[Title/Abstract] OR "
+            "barrier[Title/Abstract] OR permeability[Title/Abstract])",
+        )
+
+    def test_mixed_and_or_distributes_to_cnf(self) -> None:
+        query = "((a AND b) OR c) AND (d)"
+        self.assertEqual(parse_boolean_query(query), [["a", "c"], ["b", "c"], ["d"]])
+
+    def test_parentheses_inside_terms_are_kept(self) -> None:
+        query = "(poly(lactic acid) OR PLA) AND (barrier)"
+        self.assertEqual(
+            parse_boolean_query(query), [["poly(lactic acid)", "PLA"], ["barrier"]],
+        )
+
+    def test_quoted_terms_with_operators_inside(self) -> None:
+        query = '("barrier AND film" OR PET)'
+        self.assertEqual(parse_boolean_query(query), [["barrier AND film", "PET"]])
+        self.assertEqual(
+            parse_boolean_query(query, preserve_quotes=True),
+            [['"barrier AND film"', "PET"]],
+        )
+
+    def test_unparenthesized_multiword_term(self) -> None:
+        query = "(PLA OR PHB) AND (food packaging)"
+        self.assertEqual(parse_boolean_query(query), [["PLA", "PHB"], ["food packaging"]])
+
+    def test_unbalanced_parentheses_return_empty(self) -> None:
+        self.assertEqual(parse_boolean_query("(a OR b"), [])
+
+    def test_preset_queries_parse_into_their_groups(self) -> None:
+        from polymer_pipeline.dict import LEVELS
+        for level in LEVELS:
+            with self.subTest(level=level["key"]):
+                groups = parse_boolean_query(level["queries"][0])
+                self.assertEqual(len(groups), 3)
+                self.assertEqual(
+                    [sorted(g) for g in groups],
+                    [sorted(rule) for rule in level["filter_rules"]],
+                )
 
 
 class TestCrossrefBuilder(unittest.TestCase):

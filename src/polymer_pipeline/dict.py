@@ -170,3 +170,19 @@ def build_boolean_query(groups: list[dict], operator: str = "AND") -> str:
         if or_parts:
             rendered_groups.append("(" + " OR ".join(or_parts) + ")")
     return f" {operator} ".join(rendered_groups)
+
+
+def build_filter_rules(groups: list[dict], operator: str = "AND") -> list[list[str]]:
+    """Reglas de relevancia equivalentes a ``build_boolean_query(groups, operator)``.
+
+    Con ``AND`` cada grupo es una regla (el artículo debe cumplir al menos 2,
+    o 1 si solo hay un grupo). Con ``OR`` todos los términos forman una única
+    regla, de modo que basta con que aparezca cualquiera de ellos.
+    """
+    rules = [list(g.get("terms", [])) for g in groups if g.get("terms")]
+    if operator == "OR" and rules:
+        merged: list[str] = []
+        for rule in rules:
+            merged.extend(t for t in rule if t not in merged)
+        return [merged]
+    return rules

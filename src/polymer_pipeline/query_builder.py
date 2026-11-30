@@ -105,40 +105,181 @@ def _europepmc_term(term: str) -> str:
     return f'TITLE_ABS:"{term}"' if " " in term else f"TITLE_ABS:{term}"
 
 
+class _ParseError(ValueError):
+    """La consulta no tiene una estructura booleana válida."""
+
+
+_OPERATORS = {"AND", "OR"}
+
+
+def _tokenize(query: str) -> list[tuple[str, str]]:
+    """Divide la consulta en tokens ``(kind, value)``.
+
+    ``kind`` es ``"("``, ``")"``, ``"op"`` o ``"term"``. Las palabras
+    consecutivas forman un único término (``food packaging``). Los paréntesis
+    pegados a una palabra (``poly(lactic acid)``) forman parte del término.
+    Las comillas delimitan frases que pueden contener operadores.
+    """
+    tokens: list[tuple[str, str]] = []
+    words: list[str] = []
+
+    def flush() -> None:
+        if words:
+            tokens.append(("term", " ".join(words)))
+            words.clear()
+
+    i, n = 0, len(query)
+    while i < n:
+        ch = query[i]
+        if ch.isspace():
+            i += 1
+        elif ch == '"':
+            end = query.find('"', i + 1)
+            if end == -1:
+                raise _ParseError("comilla sin cerrar")
+            flush()
+            tokens.append(("term", query[i:end + 1]))
+            i = end + 1
+        elif ch == "(":
+            flush()
+            tokens.append(("(", ch))
+            i += 1
+        elif ch == ")":
+            flush()
+            tokens.append((")", ch))
+            i += 1
+        else:
+            start, depth = i, 0
+            while i < n:
+                c = query[i]
+                if c == "(":
+                    depth += 1
+                elif c == ")":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                elif c.isspace() and depth == 0:
+                    break
+                elif c == '"' and depth == 0:
+                    break
+                i += 1
+            if depth:
+                raise _ParseError("paréntesis sin cerrar dentro de un término")
+            word = query[start:i]
+            if word in _OPERATORS:
+                flush()
+                tokens.append(("op", word))
+            else:
+                words.append(word)
+    flush()
+    return tokens
+
+
+class _Parser:
+    """Parser descendente: ``OR`` tiene menor precedencia que ``AND``.
+
+    Cada nodo se devuelve ya en forma normal conjuntiva: una lista de
+    cláusulas, donde cada cláusula es una lista de términos unidos por OR.
+    """
+
+    def __init__(self, tokens: list[tuple[str, str]]) -> None:
+        self.tokens = tokens
+        self.pos = 0
+
+    def _peek(self) -> tuple[str, str] | None:
+        return self.tokens[self.pos] if self.pos < len(self.tokens) else None
+
+    def parse(self) -> list[list[str]]:
+        cnf = self._or_expr()
+        if self._peek() is not None:
+            raise _ParseError("tokens sobrantes")
+        return cnf
+
+    def _or_expr(self) -> list[list[str]]:
+        cnf = self._and_expr()
+        while self._peek() == ("op", "OR"):
+            self.pos += 1
+            right = self._and_expr()
+            cnf = [_merge_terms(a, b) for a in cnf for b in right]
+        return cnf
+
+    def _and_expr(self) -> list[list[str]]:
+        cnf = self._atom()
+        while self._peek() == ("op", "AND"):
+            self.pos += 1
+            cnf = cnf + self._atom()
+        return cnf
+
+    def _atom(self) -> list[list[str]]:
+        token = self._peek()
+        if token is None:
+            raise _ParseError("fin inesperado")
+        kind, value = token
+        self.pos += 1
+        if kind == "term":
+            return [[value]]
+        if kind == "(":
+            cnf = self._or_expr()
+            if self._peek() != (")", ")"):
+                raise _ParseError("paréntesis sin cerrar")
+            self.pos += 1
+            return cnf
+        raise _ParseError(f"token inesperado: {value}")
+
+
+def _merge_terms(a: list[str], b: list[str]) -> list[str]:
+    """Une dos cláusulas OR conservando el orden y sin duplicados."""
+    merged = list(a)
+    for term in b:
+        if term not in merged:
+            merged.append(term)
+    return merged
+
+
 def parse_boolean_query(query: str, preserve_quotes: bool = False) -> list[list[str]]:
     """Convierte una consulta booleana genérica en grupos de términos limpios.
 
-    Formato soportado (el que genera ``dict.py``)::
+    Formato soportado (el que genera ``dict.py`` y el constructor visual)::
 
         (a OR "b c" OR d) AND (e OR f) AND ...
+        (a OR b) OR (c OR d)
 
-    Devuelve algo como ``[["a", "b c", "d"], ["e", "f"]]``. Si la entrada no
-    tiene el formato esperado devuelve una lista vacía y quien llame degrada
-    elegantemente.
+    Respeta paréntesis anidados, ``AND`` y ``OR`` (en mayúsculas; ``AND``
+    tiene mayor precedencia) y frases entrecomilladas. El resultado está en
+    forma normal conjuntiva: una lista de grupos unidos por AND, cada uno con
+    términos unidos por OR. Por ejemplo ``[["a", "b c", "d"], ["e", "f"]]``;
+    un OR entre grupos produce un único grupo con todos sus términos.
+
+    Si la entrada no es parseable (paréntesis o comillas sin cerrar) devuelve
+    una lista vacía y quien llame degrada elegantemente.
 
     Si ``preserve_quotes`` es True, conserva las comillas de los términos
     (útil para búsquedas libres donde el usuario indica coincidencia exacta).
     """
     if not query or not isinstance(query, str):
         return []
+    try:
+        cnf = _Parser(_tokenize(query)).parse()
+    except _ParseError:
+        return []
     groups: list[list[str]] = []
-    for part in query.split(" AND "):
-        group = _clean_group(part, preserve_quotes)
+    for clause in cnf:
+        group = _clean_group(clause, preserve_quotes)
         if group:
             groups.append(group)
     return groups
 
 
-def _clean_group(part: str, preserve_quotes: bool = False) -> list[str]:
-    """Limpia un grupo "(t1 OR t2 OR ...)" a una lista de términos."""
-    part = part.strip()
-    if part.startswith("(") and part.endswith(")"):
-        part = part[1:-1]
-    if preserve_quotes:
-        terms = [term.strip() for term in part.split(" OR ")]
-    else:
-        terms = [term.strip().strip('"') for term in part.split(" OR ")]
-    return [term for term in terms if term]
+def _clean_group(terms: list[str], preserve_quotes: bool = False) -> list[str]:
+    """Normaliza los términos de un grupo OR (comillas opcionales)."""
+    cleaned: list[str] = []
+    for term in terms:
+        term = term.strip()
+        if not preserve_quotes:
+            term = term.strip('"').strip()
+        if term and term not in cleaned:
+            cleaned.append(term)
+    return cleaned
 
 
 def _render_boolean(query: str, term_fn: TermFn, preserve_quotes: bool = False) -> str:
