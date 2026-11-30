@@ -184,31 +184,35 @@ async def run_pipeline(
         queries = dict(SEARCH_QUERIES)
 
     if custom_filter_rules is not None:
-        filter_rules = custom_filter_rules
+        filter_rules = dict(custom_filter_rules)
     else:
         filter_rules = {k: v for k, v in LEVEL_FILTER_RULES.items() if k in queries}
-        for level in queries:
-            if level not in filter_rules:
-                filter_rules[level] = []
+
+    # Niveles sin reglas explícitas: en búsqueda libre se derivan de la query;
+    # en presets quedan sin filtro de título. Una lista vacía explícita
+    # (``{"custom": []}``) significa "sin filtro" y se respeta tal cual.
+    missing_levels = [lvl for lvl in queries if lvl not in filter_rules]
+    for level in missing_levels:
+        filter_rules[level] = []
 
     if title_abs_only and custom_queries:
         from polymer_pipeline.query_builder import parse_boolean_query
 
-        for lvl, qs in queries.items():
-            if lvl not in filter_rules or not filter_rules[lvl]:
-                combined_groups: list[list[str]] = []
-                for q in qs:
-                    groups = parse_boolean_query(q)
-                    for g in groups:
-                        cleaned = [t.strip('"').strip("'") for t in g if t.strip('"').strip("'")]
-                        if cleaned:
-                            combined_groups.append(cleaned)
-                if combined_groups:
-                    filter_rules[lvl] = combined_groups
-                elif qs and qs[0].strip():
-                    raw = qs[0].strip().strip('"').strip("'")
-                    if raw and " AND " not in qs[0] and " OR " not in qs[0]:
-                        filter_rules[lvl] = [[raw]]
+        for lvl in missing_levels:
+            qs = queries[lvl]
+            combined_groups: list[list[str]] = []
+            for q in qs:
+                groups = parse_boolean_query(q)
+                for g in groups:
+                    cleaned = [t.strip('"').strip("'") for t in g if t.strip('"').strip("'")]
+                    if cleaned:
+                        combined_groups.append(cleaned)
+            if combined_groups:
+                filter_rules[lvl] = combined_groups
+            elif qs and qs[0].strip():
+                raw = qs[0].strip().strip('"').strip("'")
+                if raw and " AND " not in qs[0] and " OR " not in qs[0]:
+                    filter_rules[lvl] = [[raw]]
 
     tasks: list[tuple] = []
     for level, level_queries in queries.items():

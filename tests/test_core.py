@@ -321,5 +321,44 @@ class TestFetchTask(unittest.TestCase):
         asyncio.run(_run())
 
 
+class TestRunPipelineFilterRules(unittest.TestCase):
+    """run_pipeline: an explicit empty rule list disables the relevance filter."""
+
+    QUERY = "(polyester OR PET) AND (barrier OR permeability)"
+    ARTICLES = [
+        {"title": "Polyester barrier films", "abstract": "", "doi": "10.1/a", "source": "Crossref"},
+        {"title": "Unrelated topic", "abstract": "", "doi": "10.1/b", "source": "Crossref"},
+    ]
+
+    def _run(self, custom_filter_rules):
+        from unittest.mock import patch
+
+        from polymer_pipeline import core
+
+        async def fake_collect(tasks, progress_callback=None):
+            return {("custom", self.QUERY): [
+                {"articles": [dict(a) for a in self.ARTICLES]},
+            ]}
+
+        with patch.object(core, "_collect", fake_collect):
+            return asyncio.run(core.run_pipeline(
+                sources=["Crossref"],
+                custom_queries={"custom": [self.QUERY]},
+                custom_filter_rules=custom_filter_rules,
+            ))
+
+    def test_empty_rules_disable_filter(self) -> None:
+        result = self._run({"custom": []})
+        self.assertEqual([a["doi"] for a in result], ["10.1/a", "10.1/b"])
+
+    def test_missing_rules_derive_from_query(self) -> None:
+        result = self._run(None)
+        self.assertEqual([a["doi"] for a in result], ["10.1/a"])
+
+    def test_explicit_rules_are_used(self) -> None:
+        result = self._run({"custom": [["unrelated"]]})
+        self.assertEqual([a["doi"] for a in result], ["10.1/b"])
+
+
 if __name__ == "__main__":
     unittest.main()
