@@ -6,7 +6,12 @@ import asyncio
 import logging
 
 from polymer_pipeline.cache import get_cached, make_cache_key, set_cache
-from polymer_pipeline.http import make_session, request_with_retry
+from polymer_pipeline.http import (
+    MAX_RETRY_AFTER,
+    _parse_retry_after,
+    make_session,
+    request_with_retry,
+)
 from polymer_pipeline.query_builder import build_lens_query
 from polymer_pipeline.rate_limiter import get_rate_limiter
 from polymer_pipeline.settings import get_lens_api_key
@@ -79,20 +84,26 @@ async def fetch_lens(
                         break
 
                     if resp.status == 429:
+                        retry_after = _parse_retry_after(
+                            resp.headers.get("x-rate-limit-retry-after-seconds")
+                        )
+                        if retry_after is None:
+                            retry_after = 10.0
+                        await resp.release()
                         retries += 1
                         if retries > max_retries:
                             logger.warning("[Lens] Reintentos agotados. Abortando.")
                             complete = False
                             break
-                        try:
-                            retry_header = resp.headers.get(
-                                "x-rate-limit-retry-after-seconds", "10"
+                        if retry_after > MAX_RETRY_AFTER:
+                            logger.warning(
+                                "[Lens] 429 pide esperar %.0fs (límite %.0fs). Abortando.",
+                                retry_after, MAX_RETRY_AFTER,
                             )
-                            retry_after = int(retry_header)
-                        except (ValueError, TypeError):
-                            retry_after = 10
+                            complete = False
+                            break
                         logger.info(
-                            "[Lens] 429. Esperando %ds (intento %d/%d).",
+                            "[Lens] 429. Esperando %.0fs (intento %d/%d).",
                             retry_after, retries, max_retries,
                         )
                         await asyncio.sleep(retry_after)

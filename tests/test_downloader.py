@@ -309,5 +309,23 @@ class TestRedirectHandling(unittest.TestCase):
         self.assertEqual(len(session.calls), 1)
 
 
+class TestValidateUrlOffline(unittest.TestCase):
+    def test_private_ip_literals_and_bad_schemes_rejected(self) -> None:
+        from polymer_pipeline.downloader import _validate_url
+        for url in (
+            "http://[::1]/a.pdf",
+            "http://169.254.169.254/",
+            "http://100.64.0.1/",
+            "http://[::ffff:127.0.0.1]/",
+            "file:///etc/passwd",
+            "//x/a.pdf",
+        ):
+            self.assertTrue(asyncio.run(_validate_url(url)), url)
+
+    def test_public_ip_literal_allowed(self) -> None:
+        from polymer_pipeline.downloader import _validate_url
+        self.assertEqual(asyncio.run(_validate_url("https://8.8.8.8/a.pdf")), "")
+
+
 if __name__ == "__main__":
     unittest.main()
